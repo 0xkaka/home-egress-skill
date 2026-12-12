@@ -1,0 +1,37 @@
+# Local drafts & archived originals
+.archive/
+*.tar.gz
+*.zip
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+
+# Local credentials, ledgers, and exported configs (never commit!)
+*urnetwork*.json
+*egress-audit*.jsonl
+*.ovpn
+vpngate-*.yaml
+*secret*
+.env
+.env.*
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Private v2 exports and local test outputs
+egress-private.*
+*.jsonl
+.egress-backup.*/
+.egress-stage.*/
+.home-egress-backup.*/
+.home-egress-stage.*/

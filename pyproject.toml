@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "home-egress-skill"
+version = "2.1.0"
+description = "Agent skill and zero-dependency CLI for verifying residential exit IPs, auditing OpenVPN profiles, analyzing exit drift ledgers, and managing URnetwork / VPN Gate egress."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.9"
+keywords = [
+    "agent-skill",
+    "residential-proxy",
+    "ip-verification",
+    "openvpn",
+    "urnetwork",
+    "vpngate",
+    "mihomo",
+    "sing-box",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: System :: Networking",
+]
+
+[project.urls]
+Homepage = "https://github.com/0xkaka/home-egress-skill"
+Repository = "https://github.com/0xkaka/home-egress-skill"
+Issues = "https://github.com/0xkaka/home-egress-skill/issues"
+
+[project.scripts]
+home-egress = "egress:main"
+
+[tool.setuptools]
+py-modules = ["egress"]
+
+[tool.setuptools.package-dir]
+"" = "skills/home-egress/scripts"
