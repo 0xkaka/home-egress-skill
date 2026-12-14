@@ -120,6 +120,11 @@ All tests use Python's built-in `unittest` with synthetic fixtures, isolated tem
 - Hosted URnetwork proxies and optional MCP `fetch` ([`.mcp.json`](.mcp.json)) terminate on URnetwork's servers; volunteer relays are untrusted third parties. Always connect to `https://` targets and never route banking, payment, or primary password traffic over public residential relays.
 - Credentials, exported configs, and audit ledgers use `0600` private files with symlink/hardlink refusal. See [SECURITY.md](SECURITY.md) for full details.
 
+## Related Web Companion Tools
+
+- **[VPSding IP Lab (`vpsding.com/ip/`)](https://vpsding.com/ip/)**: Free browser-based 32-source IP reputation & Claude 20-domain split-routing checker (fuses AbuseIPDB + 9 live DNSBLs + Scamalytics + ProxyCheck.io + IP-API + IPQuery.io + Shodan InternetDB + `/24` subnet neighbor pollution + BGP/RDAP/WebRTC).
+- **[HomePort (`0xkaka/homeport`)](https://github.com/0xkaka/homeport)**: One-click residential chained-proxy configuration generator for Clash / Mihomo / Shadowrocket / Surge / Loon / sing-box ([Web Generator](https://0xkaka.github.io/homeport/)).
+
 ## Credits & License
 
 - Licensed under the [MIT License](LICENSE).

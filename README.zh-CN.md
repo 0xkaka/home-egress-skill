@@ -120,6 +120,11 @@ REQUIRE_LOOPBACK_TESTS=1 python3 -m unittest discover -s tests -v
 - URnetwork 托管代理与可选 MCP `fetch`（[`.mcp.json`](.mcp.json)）均在服务端终结连接，志愿节点亦由第三方运营；目标网站务必使用 `https://`，切勿经公共家宽池处理网银、支付或主密码。
 - 凭据、私密导出和审计台账均强制 `0600` 普通单链文件且拒绝跟随软链。详见 [SECURITY.md](SECURITY.md)。
 
+## 配套在线工具
+
+- **[VPS叮 IP 实验室（vpsding.com/ip/）](https://vpsding.com/ip/)**：免费 32 源融合 IP 纯净度与 Claude 20 域名分流在线检测（整合 AbuseIPDB + 9 大实时 DNSBL + Scamalytics / ProxyCheck.io / IP-API / IPQuery.io / Shodan + 同 `/24` 邻居污染 + BGP 拓扑 / RDAP / WebRTC 泄露）。
+- **[HomePort（0xkaka/homeport）](https://github.com/0xkaka/homeport)**：一键把机场改造成住宅 IP 链式出口的配置生成器，支持 Clash / Mihomo / 小火箭 / Surge / Loon / sing-box（[在线一键页](https://0xkaka.github.io/homeport/)）。
+
 ## 致谢与许可证
 
 - 基于 [MIT 许可证](LICENSE) 开源。
