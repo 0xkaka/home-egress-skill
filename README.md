@@ -6,7 +6,7 @@
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B%20stdlib%20only-brightgreen.svg)](pyproject.toml)
 [![Tests](https://github.com/0xkaka/home-egress-skill/actions/workflows/tests.yml/badge.svg)](https://github.com/0xkaka/home-egress-skill/actions/workflows/tests.yml)
 
-**English** · [简体中文](README.zh-CN.md) · [Quick start](#quick-start) · [Commands](#commands) · [What's new in v2.1](#whats-new-in-v21) · [Security boundaries](#security-boundaries)
+**English** · [简体中文](README.zh-CN.md) · [Quick start](#quick-start) · [Commands](#commands) · [What's new in v2.2](#whats-new-in-v22) · [Security boundaries](#security-boundaries)
 
 ---
 
@@ -63,7 +63,7 @@ python3 "$CLI" vpngate decide --has-vps --json
 | `check-ip` | Run 3-probe stability + latency checks, HTTPS IPQuery + PTR lookup, strict country/IP matching, and optional `0600` JSONL ledger logging. |
 | `ledger` | Summarize a private `0600` JSONL audit ledger (pass rate, unique IPs, countries, per-label rollups, drift events, `--fail-on-drift`). |
 | `ovpn-audit` | Whitelist-audit `.ovpn` configs (supports `- --base64`) and optionally write a re-audited `0600` copy via `--sanitize-out`. |
-| `urnetwork ...` | `login`, `locations`, `providers`, `create`, `list`, `remove`, `rotate`, and `export` (`clash` / `sing-box` / `shadowrocket` / `curl` / `uri`). |
+| `urnetwork ...` | `login`, `locations`, `providers`, `create`, `hunt` (auto-screen up to 5 pinned providers), `list`, `remove`, `rotate`, and `export` (`clash` / `sing-box` / `shadowrocket` / `v2rayn` / `curl` / `uri`, with optional dual-DoH `--resolve-ip --with-loop-guard`). |
 | `vpngate decide` | Recommend one of 4 `vpngate-auto-sub` deployment modes from confirmed assets (`--overseas`, `--has-vps`, `--has-airport`, `--has-cloudflare`). |
 
 <details>
@@ -84,17 +84,27 @@ $CLI urnetwork locations --query "Singapore" --type country --json
 printf '%s' "<AUTH_CODE>" | $CLI urnetwork login --code-stdin --save --json
 $CLI urnetwork list --json
 
-# 4. Check a hosted URnetwork proxy in memory and export to sing-box or Clash (0600 file)
-$CLI check-ip --urnetwork-client-id "$PROXY_ID" --expect-country US --strict --json
-$CLI urnetwork export --client-id "$PROXY_ID" --format sing-box --protocol https --out "$HOME/ur-singbox.json"
+# 4. Auto-hunt a clean pinned US residential exit (max 5 tries) and export to sing-box with DoH anti-loop guard
+$CLI urnetwork hunt --country US --max-tries 5 --export-format sing-box --resolve-ip --with-loop-guard --out "$HOME/ur-singbox.json" --json
+
+# 5. Check a hosted URnetwork proxy in memory (with connectivity + speed verification) and export
+$CLI check-ip --urnetwork-client-id "$PROXY_ID" --expect-country US --verify-connectivity --strict --json
+$CLI urnetwork export --client-id "$PROXY_ID" --format v2rayn --protocol https --out "$HOME/ur-v2rayn.txt"
 $CLI urnetwork export --client-id "$PROXY_ID" --format clash --protocol https --out "$HOME/ur-clash.yaml"
 $CLI urnetwork export --client-id "$PROXY_ID" --format uri --protocol https --out "$HOME/ur-proxy.uri"
 
-# 5. Audit a downloaded OpenVPN profile before running it
+# 6. Audit a downloaded OpenVPN profile before running it
 $CLI ovpn-audit candidate.ovpn --sanitize-out "$HOME/filtered.ovpn" --json
 ```
 
 </details>
+
+## What's new in v2.2
+
+1. **Automated pinned residential hunter (`urnetwork hunt`)**: Speed-ranks providers for a country/location (`--country US` or `--location-id`), pins one provider at a time (up to `--max-tries 5`), waits 3s to settle, runs 3-probe stability + HTTPS IPQuery clean-flag verification + live `generate_204`/`x.com`/throughput checks, automatically cleans up **only failed temporary proxies created in that run** (never touching pre-existing slots), stops immediately on quota/plan errors, and optionally writes the winning export to a private `0600` file.
+2. **Real connectivity & speed checks (`check-ip --verify-connectivity`)**: Tests `https://www.google.com/generate_204`, `https://x.com/`, and a 256 KiB throughput download through the proxy via isolated `curl` stdin config, adding `connectivity_ok` to `assessment.checks`.
+3. **Dual-DoH gateway IP resolution & `sing-box` TUN loop guard (`--resolve-ip --with-loop-guard`)**: Cross-checks `dns.google` and `cloudflare-dns.com` to resolve the real gateway IPv4 while rejecting local `198.18.0.0/15` Fake-IPs, preserves original `tls.server_name` for HTTPS proxies, and emits `tun_route_exclude_address` + direct IP CIDR rules.
+4. **Plaintext V2rayN export (`--format v2rayn`)**: Emits clean unencoded plaintext URIs (`https://` / `http://` / `socks://...#tag`) to avoid V2rayN Base64 import garbling.
 
 ## What's new in v2.1
 

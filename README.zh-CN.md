@@ -6,7 +6,7 @@
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B%20%E9%9B%B6%E7%AC%AC%E4%B8%89%E6%96%B9%E4%BE%9D%E8%B5%96-brightgreen.svg)](pyproject.toml)
 [![Tests](https://github.com/0xkaka/home-egress-skill/actions/workflows/tests.yml/badge.svg)](https://github.com/0xkaka/home-egress-skill/actions/workflows/tests.yml)
 
-[English](README.md) · **简体中文** · [快速开始](#快速开始) · [命令一览](#命令一览) · [v21-增强内容](#v21-增强内容) · [安全边界](#安全边界)
+[English](README.md) · **简体中文** · [快速开始](#快速开始) · [命令一览](#命令一览) · [v22-增强内容](#v22-增强内容) · [安全边界](#安全边界)
 
 ---
 
@@ -63,7 +63,7 @@ python3 "$CLI" vpngate decide --has-vps --json
 | `check-ip` | 3 次稳定性与延迟探测 + HTTPS IPQuery 归属与本地 PTR 反查 + 国家/IP 严格校验 + `0600` 台账记录。 |
 | `ledger` | 分析 `0600` JSONL 审计台账（过检率、历史 IP、按标签统计、IP 漂移事件、`--fail-on-drift`）。 |
 | `ovpn-audit` | `.ovpn` 白名单安全审计（支持 `- --base64`），可用 `--sanitize-out` 写入复检后的 `0600` 副本。 |
-| `urnetwork ...` | `login`、`locations`、`providers`、`create`、`list`、`remove`、`rotate`、`export`（支持 `clash` / `sing-box` / `shadowrocket` / `curl` / `uri`）。 |
+| `urnetwork ...` | `login`、`locations`、`providers`、`create`、`hunt`（自动连抽并核验最多 5 个钉死节点）、`list`、`remove`、`rotate`、`export`（支持 `clash` / `sing-box` / `shadowrocket` / `v2rayn` / `curl` / `uri`，可选双路 DoH `--resolve-ip --with-loop-guard`）。 |
 | `vpngate decide` | 根据已确认资源（`--overseas` / `--has-vps` / `--has-airport` / `--has-cloudflare`）推荐 `vpngate-auto-sub` 部署形态。 |
 
 <details>
@@ -84,17 +84,27 @@ $CLI urnetwork locations --query "Singapore" --type country --json
 printf '%s' "<AUTH_CODE>" | $CLI urnetwork login --code-stdin --save --json
 $CLI urnetwork list --json
 
-# 4. 内存直验托管代理，并私密导出为 sing-box / Clash / URI（自动 0600 权限、不打印明文）
-$CLI check-ip --urnetwork-client-id "$PROXY_ID" --expect-country US --strict --json
-$CLI urnetwork export --client-id "$PROXY_ID" --format sing-box --protocol https --out "$HOME/ur-singbox.json"
+# 4. 一键自动抽卡淘美国纯净家宽（最多 5 次，失败自动清理临时槽位）并导出带防环路规则的 sing-box 配置
+$CLI urnetwork hunt --country US --max-tries 5 --export-format sing-box --resolve-ip --with-loop-guard --out "$HOME/ur-singbox.json" --json
+
+# 5. 内存直验托管代理（含 generate_204 / x.com / 测速），并私密导出为 V2rayN 明文 / Clash / URI
+$CLI check-ip --urnetwork-client-id "$PROXY_ID" --expect-country US --verify-connectivity --strict --json
+$CLI urnetwork export --client-id "$PROXY_ID" --format v2rayn --protocol https --out "$HOME/ur-v2rayn.txt"
 $CLI urnetwork export --client-id "$PROXY_ID" --format clash --protocol https --out "$HOME/ur-clash.yaml"
 $CLI urnetwork export --client-id "$PROXY_ID" --format uri --protocol https --out "$HOME/ur-proxy.uri"
 
-# 5. 审计下载的 .ovpn 配置并输出 0600 过滤副本待复核
+# 6. 审计下载的 .ovpn 配置并输出 0600 过滤副本待复核
 $CLI ovpn-audit candidate.ovpn --sanitize-out "$HOME/filtered.ovpn" --json
 ```
 
 </details>
+
+## v2.2 增强内容
+
+1. **新增「一键自动淘家宽」子命令（`urnetwork hunt`）**：按速度排序目标国家/地区 provider，逐个钉死建临时代理（单轮硬限制最多 5 次，贴合免费档限额），等待 3 秒生效后依次执行 3 次稳定性探测 + HTTPS IPQuery 双 false 校验 + `generate_204` / `x.com` / 小文件测速；不合格时**仅清理本轮新建的临时槽位**（绝不误删账号原有代理），遇到配额或套餐报错立刻停机，抽中即自动私密导出 `0600` 文件。
+2. **新增真实连通性与吞吐测速（`check-ip --verify-connectivity`）**：通过隔离 `curl` 实测 `google.com/generate_204`、`x.com` 状态码及 256 KiB 下载速度（不打印正文、不泄露凭据），并将 `connectivity_ok` 纳入 `assessment.checks` 与 `--strict` 门禁。
+3. **双路 DoH 真 IP 解析与 `sing-box` TUN 防环路导出（`--resolve-ip --with-loop-guard`）**：同时查询 Google DoH 与 Cloudflare DoH 获取网关真实公网 IPv4（拒绝本地 `198.18.0.0/15` Fake-IP），HTTPS 代理自动保留原始 `tls.server_name`，并生成 `tun_route_exclude_address` 与直连路由规则防止 TUN 流量环路。
+4. **新增 V2rayN 明文导入格式（`--format v2rayn`）**：输出明文标准导入链接（不做 Base64 编码，避免 V2rayN 导入乱码），默认脱敏，配合 `--out` 写入 `0600` 私密文件。
 
 ## v2.1 增强内容
 

@@ -6,7 +6,7 @@ Provides deterministic, machine-readable (--json) helpers for:
   2. Exit IP stability, latency, ISP/hosting/proxy, PTR, and ledger verification (`check-ip`)
   3. Audit ledger aggregation & cross-session IP drift detection (`ledger`)
   4. OpenVPN (.ovpn) security auditing & sanitization (`ovpn-audit`)
-  5. URnetwork Operator API workflows (`urnetwork login|locations|providers|create|list|remove|rotate|export`)
+  5. URnetwork Operator API workflows (`urnetwork login|locations|providers|create|hunt|list|remove|rotate|export`)
   6. VPN Gate (vpngate-auto-sub / vpngate-home) 4-mode asset triage (`vpngate decide`)
 
 Requires Python 3.9+ standard library only. Uses `curl --config -` (stdin) for proxy
@@ -38,7 +38,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 URNETWORK_API_BASE = os.environ.get("URNETWORK_API_BASE", "https://api.bringyour.com").rstrip("/")
 DEFAULT_CONFIG_DIR = Path(
     os.environ.get("HOME_EGRESS_CONFIG_DIR")
@@ -141,6 +141,14 @@ RESIDENTIAL_PTR_PATTERNS = [
     r"\.astound\.net$",
     r"\.sonic\.net$",
     r"\.ziplyfiber\.com$",
+    r"\.burlingtontelecom\.net$",
+    r"\.metronetinc\.net$",
+    r"\.windstream\.net$",
+    r"\.mediacombb\.net$",
+    r"\.suddenlink\.net$",
+    r"\.wowway\.com$",
+    r"\.tds\.net$",
+    r"\.breezeline\.net$",
     r"\.talktalk\.co\.uk$",
     r"\.kpn\.net$",
     r"\.ziggo\.nl$",
@@ -517,6 +525,232 @@ def public_ip(ip: str) -> bool:
     return addr.is_global and not addr.is_multicast and not addr.is_reserved and "%" not in ip
 
 
+FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
+def is_fake_ip(ip_str: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip_str)
+        return isinstance(addr, ipaddress.IPv4Address) and addr in FAKE_IP_NET
+    except ValueError:
+        return False
+
+
+def probe_http_endpoint(
+    proxy: Optional[str],
+    proxy_user: Optional[str],
+    timeout: int,
+    url: str,
+    expected_statuses: Tuple[int, ...] = (200,),
+    max_bytes: int = 393216,
+) -> Dict[str, Any]:
+    """Run an isolated curl connectivity/throughput probe without loading upstream bodies."""
+    checked_url(url, loopback=True)
+    if proxy is not None:
+        parsed = checked_url(proxy, proxy=True)
+        if parsed.username is not None and proxy_user is not None:
+            raise InputError("Choose one source of proxy authentication.")
+    if proxy_user is not None and (
+        not proxy or ":" not in proxy_user or re.search(r"[\x00-\x1f\x7f]", proxy_user)
+    ):
+        raise InputError("Proxy credentials require a proxy and a single user:password line.")
+    curl = shutil.which("curl")
+    if not curl:
+        return {
+            "url": url,
+            "expected_statuses": list(expected_statuses),
+            "http_status": None,
+            "ok": False,
+            "latency_ms": None,
+            "bytes": 0,
+            "kbps": None,
+            "error": "curl required",
+        }
+    config = [
+        "silent",
+        "globoff",
+        f"max-filesize = {max_bytes}",
+        f"max-time = {timeout}",
+        f'output = "{os.devnull}"',
+        'write-out = "%{http_code} %{size_download} %{speed_download} %{time_total}\\n"',
+    ]
+    for key, value in (("url", url), ("proxy", proxy or ""), ("proxy-user", proxy_user)):
+        if value is not None:
+            escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+            config.append(f'{key} = "{escaped}"')
+    start = time.monotonic()
+    try:
+        proc = subprocess.run(
+            [curl, "-q", "--noproxy", "", "--config", "-"],
+            input="\n".join(config) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=timeout + 3,
+            env={k: v for k, v in os.environ.items() if not k.startswith("URNETWORK_")},
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "url": url,
+            "expected_statuses": list(expected_statuses),
+            "http_status": None,
+            "ok": False,
+            "latency_ms": int((time.monotonic() - start) * 1000),
+            "bytes": 0,
+            "kbps": None,
+            "error": "Probe timed out",
+        }
+    except (OSError, UnicodeError):
+        return {
+            "url": url,
+            "expected_statuses": list(expected_statuses),
+            "http_status": None,
+            "ok": False,
+            "latency_ms": None,
+            "bytes": 0,
+            "kbps": None,
+            "error": "Probe execution failed",
+        }
+    elapsed = int((time.monotonic() - start) * 1000)
+    parts = proc.stdout.strip().split()
+    code: Optional[int] = None
+    size_bytes = 0
+    kbps: Optional[float] = None
+    if len(parts) >= 4:
+        try:
+            code = int(parts[0])
+            size_bytes = int(float(parts[1]))
+            speed_bps = float(parts[2])
+            kbps = round(speed_bps / 1024.0, 1) if speed_bps > 0 else 0.0
+            elapsed = max(1, int(float(parts[3]) * 1000))
+        except ValueError:
+            pass
+    if proc.returncode and code in (None, 0):
+        return {
+            "url": url,
+            "expected_statuses": list(expected_statuses),
+            "http_status": code,
+            "ok": False,
+            "latency_ms": elapsed,
+            "bytes": size_bytes,
+            "kbps": kbps,
+            "error": f"curl exit {proc.returncode}",
+        }
+    ok = code in expected_statuses
+    return {
+        "url": url,
+        "expected_statuses": list(expected_statuses),
+        "http_status": code,
+        "ok": ok,
+        "latency_ms": elapsed,
+        "bytes": size_bytes,
+        "kbps": kbps,
+        "error": None if ok else f"Unexpected HTTP {code}",
+    }
+
+
+def run_connectivity_suite(
+    proxy: Optional[str],
+    proxy_user: Optional[str],
+    timeout: int = 15,
+    include_speed: bool = True,
+) -> Dict[str, Any]:
+    """Verify real destination reachability (generate_204, x.com) and optional small-file throughput."""
+    gen204 = probe_http_endpoint(
+        proxy, proxy_user, timeout, "https://www.google.com/generate_204", expected_statuses=(204,)
+    )
+    x_com = probe_http_endpoint(
+        proxy, proxy_user, timeout, "https://x.com/", expected_statuses=(200, 301, 302)
+    )
+    speed: Optional[Dict[str, Any]] = None
+    if include_speed:
+        speed = probe_http_endpoint(
+            proxy,
+            proxy_user,
+            timeout,
+            "https://speed.cloudflare.com/__down?bytes=262144",
+            expected_statuses=(200,),
+            max_bytes=393216,
+        )
+    required_ok = bool(gen204["ok"] and x_com["ok"])
+    return {
+        "ok": required_ok,
+        "generate_204": gen204,
+        "x_com": x_com,
+        "speed_test": speed,
+        "speed_kbps": speed["kbps"] if (speed and speed["ok"]) else None,
+    }
+
+
+def resolve_host_doh_dual(hostname: str, timeout: int = 6) -> Dict[str, Any]:
+    """Resolve real public IPv4 via two public DoH resolvers to avoid local 198.18.0.0/15 Fake-IP pollution."""
+    host = (hostname or "").strip().lower().rstrip(".")
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", host):
+        raise InputError("Invalid hostname for DoH resolution.")
+    try:
+        addr = ipaddress.ip_address(host)
+        if isinstance(addr, ipaddress.IPv4Address) and public_ip(host) and not is_fake_ip(host):
+            return {
+                "hostname": host,
+                "resolved_ip": host,
+                "matched_both": True,
+                "google_ips": [host],
+                "cloudflare_ips": [host],
+            }
+        raise InputError("Literal IP must be a public IPv4 address (non-Fake-IP).")
+    except ValueError:
+        pass
+
+    client = urllib.request.build_opener(NoRedirect())
+
+    def _query(url: str) -> List[str]:
+        req = urllib.request.Request(
+            url,
+            headers={"Accept": "application/dns-json", "User-Agent": f"home-egress-cli/{VERSION}"},
+        )
+        try:
+            with client.open(req, timeout=timeout) as resp:
+                data = read_object(resp, 65536)
+        except Exception:
+            return []
+        ips: List[str] = []
+        for ans in data.get("Answer") or []:
+            if not isinstance(ans, dict) or ans.get("type") != 1:
+                continue
+            cand = str(ans.get("data") or "").strip()
+            try:
+                ip_obj = ipaddress.ip_address(cand)
+            except ValueError:
+                continue
+            if isinstance(ip_obj, ipaddress.IPv4Address) and public_ip(cand) and not is_fake_ip(cand):
+                if cand not in ips:
+                    ips.append(cand)
+        return ips
+
+    q = urllib.parse.quote(host, safe="")
+    google_ips = _query(f"https://dns.google/resolve?name={q}&type=A")
+    cf_ips = _query(f"https://cloudflare-dns.com/dns-query?name={q}&type=A")
+    overlap = [ip for ip in google_ips if ip in cf_ips]
+    if overlap:
+        chosen = overlap[0]
+        matched_both = True
+    elif google_ips:
+        chosen = google_ips[0]
+        matched_both = False
+    elif cf_ips:
+        chosen = cf_ips[0]
+        matched_both = False
+    else:
+        raise ResponseError(f"Dual DoH resolution failed for {host}; refusing to fall back to local DNS.")
+
+    return {
+        "hostname": host,
+        "resolved_ip": chosen,
+        "matched_both": matched_both,
+        "google_ips": google_ips,
+        "cloudflare_ips": cf_ips,
+    }
+
+
 def reverse_dns(ip: str, timeout: int) -> str:
     names = []
 
@@ -821,13 +1055,26 @@ def cmd_check_ip(args: argparse.Namespace) -> int:
         else None
     )
 
+    connectivity: Optional[Dict[str, Any]] = None
+    if getattr(args, "verify_connectivity", False):
+        if args.ip is not None:
+            raise InputError("--verify-connectivity requires a live route, not --ip lookup.")
+        connectivity = run_connectivity_suite(args.proxy, args.proxy_user, timeout=args.timeout)
+        assessment["checks"]["connectivity_ok"] = bool(connectivity["ok"])
+        if not connectivity["ok"]:
+            assessment["reasons"].append(
+                f"Connectivity check failed (generate_204={connectivity['generate_204']['http_status']}, "
+                f"x.com={connectivity['x_com']['http_status']})."
+            )
+
     scamalytics_url = (
         f"https://scamalytics.com/ip/{primary_ip}"
         if primary_ip and public_ip(primary_ip) and not args.no_metadata
         else None
     )
+    passes_all = assessment["passes_checks"] and (connectivity is None or bool(connectivity["ok"]))
     result = {
-        "ok": bool(primary_ip) and (not args.strict or assessment["passes_checks"]),
+        "ok": bool(primary_ip) and (not args.strict or passes_all),
         "schema_version": 2,
         "mode": "lookup" if args.ip is not None else "proxy" if args.proxy else "direct",
         "expected_country": (args.expect_country or "").upper() or None,
@@ -839,6 +1086,7 @@ def cmd_check_ip(args: argparse.Namespace) -> int:
         "unique_ips": list(dict.fromkeys(observed_ips)),
         "probes": probes,
         "latency_summary": latency_summary,
+        "connectivity": connectivity,
         "metadata": {
             "source": meta.get("source"),
             "country": meta.get("country"),
@@ -894,6 +1142,14 @@ def cmd_check_ip(args: argparse.Namespace) -> int:
         f"Exit IP Audit — Verdict: {assessment['verdict']}",
         f"  Exit IP    : {primary_ip or 'NONE'} (stable={assessment['stable']}, probes={assessment['successful_probes']}/{len(probes)})",
         *( [latency_line] if latency_line else [] ),
+        *(
+            [
+                f"  Connect    : ok={connectivity['ok']} (204={connectivity['generate_204']['http_status']}, "
+                f"x.com={connectivity['x_com']['http_status']}, speed={connectivity['speed_kbps']} KiB/s)"
+            ]
+            if connectivity is not None
+            else []
+        ),
         f"  Location   : {meta.get('city') or '?'}, {meta.get('regionName') or '?'}, {meta.get('countryCode') or '?'}",
         f"  ISP / Org  : {meta.get('isp') or '?'} / {meta.get('org') or '?'}",
         f"  ASN        : {meta.get('as') or '?'}",
@@ -1427,8 +1683,11 @@ def format_proxy_export(
     protocol: str = "https",
     name: str = "URnetwork-Residential",
     reveal: bool = False,
+    *,
+    resolved_ip: Optional[str] = None,
+    with_loop_guard: bool = False,
 ) -> Dict[str, Any]:
-    """Generate client-ready config snippets with accurate TLS settings."""
+    """Generate client-ready config snippets with accurate TLS settings and optional DoH anti-loop."""
     token = pc.get("auth_token") or ""
     shown_token = token if reveal else mask_secret(token)
     host = pc.get("proxy_host") or ""
@@ -1450,13 +1709,24 @@ def format_proxy_export(
         raise InputError("Missing or invalid proxy credentials.")
     if not name.isprintable() or token in name or "://" in name:
         raise InputError("Invalid display name.")
+    if resolved_ip is not None:
+        try:
+            ip_obj = ipaddress.ip_address(resolved_ip)
+        except ValueError:
+            raise InputError("resolved_ip must be a valid IPv4 address.") from None
+        if not isinstance(ip_obj, ipaddress.IPv4Address) or not public_ip(resolved_ip) or is_fake_ip(resolved_ip):
+            raise InputError("resolved_ip must be a public non-Fake-IP IPv4 address.")
+    if with_loop_guard and (fmt != "sing-box" or not resolved_ip):
+        raise InputError("--with-loop-guard requires --format sing-box and --resolve-ip.")
+
+    target_server = resolved_ip or host
     if fmt == "curl":
         # A curl config fragment can be saved with --out and read via curl -q -K FILE.
         scheme = "socks5h" if protocol == "socks5" else protocol
         snippet = "\n".join(
             [
                 'noproxy = ""',
-                f'proxy = "{scheme}://{host}:{port}"',
+                f'proxy = "{scheme}://{target_server}:{port}"',
                 f'proxy-user = "{shown_token}:"',
                 'url = "https://api.ipify.org"',
             ]
@@ -1467,7 +1737,7 @@ def format_proxy_export(
             [
                 f"- name: {json.dumps(name, ensure_ascii=False)}",
                 f"  type: {kind}",
-                f"  server: {json.dumps(host)}",
+                f"  server: {json.dumps(target_server)}",
                 f"  port: {port}",
                 f"  username: {json.dumps(shown_token)}",
                 '  password: ""',
@@ -1481,7 +1751,7 @@ def format_proxy_export(
         outbound: Dict[str, Any] = {
             "type": "socks" if protocol == "socks5" else "http",
             "tag": name,
-            "server": host,
+            "server": target_server,
             "server_port": port,
             "username": shown_token,
             "password": "",
@@ -1494,25 +1764,47 @@ def format_proxy_export(
             }
         elif protocol == "socks5":
             outbound["version"] = "5"
-        snippet = json.dumps(outbound, indent=2, ensure_ascii=False)
+        if with_loop_guard and resolved_ip:
+            payload_obj = {
+                "outbound": outbound,
+                "tun_route_exclude_address": [f"{resolved_ip}/32"],
+                "direct_route_rule": {"ip_cidr": [f"{resolved_ip}/32"], "outbound": "direct"},
+                "resolved_host": host,
+                "resolved_ip": resolved_ip,
+            }
+            snippet = json.dumps(payload_obj, indent=2, ensure_ascii=False)
+        else:
+            snippet = json.dumps(outbound, indent=2, ensure_ascii=False)
     elif fmt == "shadowrocket":
         if any(c in name for c in ",=[]#;"):
             raise InputError("Unsupported Shadowrocket display name.")
-        snippet = f"{name} = {protocol}, {host}, {port}, username={shown_token}, password="
+        snippet = f"{name} = {protocol}, {target_server}, {port}, username={shown_token}, password="
     elif fmt == "uri":
         scheme = "socks5h" if protocol == "socks5" else protocol
         user = urllib.parse.quote(shown_token, safe="") if reveal else "***"
-        snippet = f"{scheme}://{user}:@{host}:{port}"
+        snippet = f"{scheme}://{user}:@{target_server}:{port}"
+    elif fmt == "v2rayn":
+        # Plaintext URI (not Base64) to avoid V2rayN Base64 import garbling.
+        scheme = "socks" if protocol == "socks5" else protocol
+        user = urllib.parse.quote(shown_token, safe="") if reveal else "***"
+        tag = urllib.parse.quote(name, safe="")
+        snippet = f"{scheme}://{user}:@{target_server}:{port}#{tag}"
     else:
         raise InputError("Unsupported export format.")
 
-    return {
+    out_meta: Dict[str, Any] = {
         "format": fmt,
         "protocol": protocol,
         "name": name,
         "revealed": reveal,
         "snippet": snippet,
     }
+    if resolved_ip:
+        out_meta["resolved_ip"] = resolved_ip
+        out_meta["original_host"] = host
+    if with_loop_guard and resolved_ip:
+        out_meta["route_exclude_address"] = [f"{resolved_ip}/32"]
+    return out_meta
 
 
 def cmd_urnetwork_login(args: argparse.Namespace) -> int:
@@ -1852,25 +2144,389 @@ def hosted_client(client_id: str, token_env: Optional[str]) -> Dict[str, Any]:
     raise ResponseError("Hosted proxy client ID not found.")
 
 
+def _safe_export_label(cc: str, city: str, isp: str) -> str:
+    def _clean(raw: str, fallback: str, max_len: int) -> str:
+        s = re.sub(r"[^A-Za-z0-9_.-]+", "-", (raw or "").strip()).strip("-")
+        return (s[:max_len] or fallback)
+
+    return f"URnetwork-{_clean(cc.upper(), 'XX', 4)}-{_clean(city, 'City', 20)}-{_clean(isp, 'ISP', 24)}-Clean"
+
+
+def _resolve_country_location_id(country_code: str, token: Optional[str]) -> Tuple[str, str]:
+    cc = (country_code or "").strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}", cc):
+        raise InputError("Expected a two-letter ISO country code for --country (e.g. US, JP).")
+    status, resp = urnetwork_request("GET", "/network/provider-locations", token=token)
+    diag = diagnose_urnetwork_error(status, resp)
+    if diag:
+        raise ResponseError("Failed to query URnetwork locations. " + diag["hint"])
+    locs = response_rows(resp, "locations")
+    matches = [
+        x
+        for x in locs
+        if str(x.get("country_code") or "").upper() == cc and x.get("location_type") == "country"
+    ]
+    if not matches:
+        matches = [x for x in locs if str(x.get("country_code") or "").upper() == cc]
+    if not matches:
+        raise ResponseError(f"No URnetwork location found for country {cc}.")
+    matches.sort(key=lambda x: (bool(x.get("stable")), int(x.get("provider_count") or 0)), reverse=True)
+    chosen = matches[0]
+    loc_id = str(chosen.get("location_id") or "")
+    if not loc_id:
+        raise ResponseError(f"URnetwork location for {cc} is missing location_id.")
+    return loc_id, str(chosen.get("name") or cc)
+
+
+def _passes_hunt_residential(assessment: Dict[str, Any], *, strict_ptr: bool = False) -> bool:
+    checks = assessment.get("checks") or {}
+    return bool(
+        checks.get("stable_probes")
+        and checks.get("public_ip")
+        and checks.get("isp_known")
+        and checks.get("no_datacenter_signal")
+        and checks.get("no_public_relay_signal")
+        and checks.get("no_hosting_flag")
+        and checks.get("no_proxy_signal")
+        and checks.get("no_mobile_signal")
+        and checks.get("metadata_ok")
+        and (checks.get("country_match") is not False)
+        and (not strict_ptr or checks.get("residential_ptr"))
+    )
+
+
+def cmd_urnetwork_hunt(args: argparse.Namespace) -> int:
+    if not 1 <= args.max_tries <= 5:
+        raise InputError("--max-tries must be between 1 and 5 to respect URnetwork free-tier limits.")
+    if not 0 <= args.settle_seconds <= 30:
+        raise InputError("--settle-seconds must be between 0 and 30.")
+    if not 2 <= args.repeat <= 10:
+        raise InputError("--repeat must be between 2 and 10.")
+    if not 0 <= args.interval <= 30:
+        raise InputError("--interval must be between 0 and 30.")
+    if not 1 <= args.timeout <= 120:
+        raise InputError("--timeout must be between 1 and 120.")
+    if args.out and not args.export_format:
+        raise InputError("--out requires --export-format.")
+    if args.with_loop_guard and (args.export_format != "sing-box" or not args.resolve_ip):
+        raise InputError("--with-loop-guard requires --export-format sing-box and --resolve-ip.")
+    expected_country = args.country.upper() if args.country else None
+    if expected_country and not re.fullmatch(r"[A-Z]{2}", expected_country):
+        raise InputError("Expected a two-letter ISO country code for --country (e.g. US, JP).")
+
+    if args.dry_run:
+        plan = {
+            "ok": True,
+            "dry_run": True,
+            "target": {"country": expected_country, "location_id": args.location_id},
+            "max_tries": args.max_tries,
+            "rank": args.rank,
+            "protocol": args.protocol,
+            "settle_seconds": args.settle_seconds,
+            "repeat_probes": args.repeat,
+            "verify_connectivity": not args.skip_connectivity,
+            "strict_ptr": bool(args.strict_ptr),
+            "export_format": args.export_format,
+            "resolve_ip": bool(args.resolve_ip),
+            "with_loop_guard": bool(args.with_loop_guard),
+            "cleanup_policy": "Removes ONLY temporary clients newly created inside this hunt that fail checks; never touches pre-existing slots.",
+        }
+        print_output(plan, args.json)
+        return 0
+
+    token, _ = load_urnetwork_token(args.token_env)
+    if not token:
+        return fail("URnetwork token required.", as_json=args.json)
+
+    location_id = args.location_id
+    location_name = location_id or ""
+    if not location_id:
+        location_id, location_name = _resolve_country_location_id(expected_country or "US", token)
+
+    p_status, p_resp = urnetwork_request(
+        "POST",
+        "/network/find-providers2",
+        token=token,
+        body={
+            "specs": [{"location_id": location_id}],
+            "count": max(15, args.max_tries * 3),
+            "rank_mode": args.rank,
+        },
+    )
+    p_diag = diagnose_urnetwork_error(p_status, p_resp)
+    if p_diag:
+        return fail("Failed to enumerate URnetwork providers.", as_json=args.json, details=p_diag)
+
+    providers = response_rows(p_resp, "providers")
+    providers.sort(key=lambda p: (int(p.get("tier", 999)), -int(p.get("estimated_bytes_per_second") or 0)))
+    candidates = [p for p in providers if p.get("client_id")][: args.max_tries]
+    if not candidates:
+        return fail("No candidate providers returned for target location.", as_json=args.json)
+
+    proto_url_key = "socks_proxy_url" if args.protocol == "socks5" else f"{args.protocol}_proxy_url"
+    attempts: List[Dict[str, Any]] = []
+
+    def _cleanup_temp(temp_id: str) -> bool:
+        rm_status, rm_resp = urnetwork_request(
+            "POST", "/network/remove-client", token=token, body={"client_id": temp_id}
+        )
+        rm_diag = diagnose_urnetwork_error(rm_status, rm_resp)
+        if rm_diag:
+            return False
+        return rm_status == 204 or not rm_resp or rm_resp.get("removed", rm_resp.get("success")) is True
+
+    for idx, prov in enumerate(candidates, 1):
+        prov_id = str(prov["client_id"])
+        est_mbps = (
+            round((int(prov.get("estimated_bytes_per_second") or 0) * 8) / 1_000_000, 2)
+            if prov.get("has_estimated_bytes_per_second")
+            else None
+        )
+        payload = build_auth_client_payload(
+            provider_client_id=prov_id,
+            description=args.description or f"home-egress-hunt-{idx}",
+        )
+        c_status, c_resp = urnetwork_request("POST", "/network/auth-client", token=token, body=payload)
+        c_diag = diagnose_urnetwork_error(c_status, c_resp)
+        if c_diag:
+            return fail(
+                "URnetwork proxy provisioning stopped due to API/plan error (no pre-existing proxies modified).",
+                as_json=args.json,
+                details={**c_diag, "attempts_before_stop": attempts},
+            )
+        temp_client_id = str(c_resp.get("client_id") or "")
+        pcr = c_resp.get("proxy_config_result")
+        if not temp_client_id or not isinstance(pcr, dict):
+            return fail(
+                "Incomplete create response during hunt. Inspect `urnetwork list` before retrying.",
+                as_json=args.json,
+                details={"attempts_before_stop": attempts},
+            )
+
+        proxy_url = pcr.get(proto_url_key)
+        if not proxy_url:
+            cleaned = _cleanup_temp(temp_client_id)
+            return fail(
+                f"Requested protocol '{args.protocol}' was not issued by URnetwork for this plan. "
+                "Use --protocol https on Free tier, or upgrade for SOCKS5.",
+                as_json=args.json,
+                details={"temp_client_id": temp_client_id, "cleaned_up": cleaned, "attempts": attempts},
+            )
+
+        if args.settle_seconds > 0:
+            time.sleep(args.settle_seconds)
+
+        probes: List[Dict[str, Any]] = []
+        observed_ips: List[str] = []
+        for p_idx in range(args.repeat):
+            ip_val, latency_ms, err = probe_exit_ip_once(proxy_url, None, args.timeout, args.probe_url)
+            probes.append({"attempt": p_idx + 1, "ip": ip_val, "latency_ms": latency_ms, "error": err})
+            if ip_val:
+                observed_ips.append(ip_val)
+            if p_idx < args.repeat - 1 and args.interval > 0:
+                time.sleep(args.interval)
+
+        primary_ip = observed_ips[0] if observed_ips else None
+        meta = (
+            lookup_ip_metadata(primary_ip, timeout=args.timeout)
+            if (primary_ip and len(set(observed_ips)) == 1)
+            else {}
+        )
+        assessment = classify_exit_ip(
+            observed_ips,
+            meta,
+            attempts=len(probes),
+            expected_country=expected_country,
+        )
+        baseline_ok = _passes_hunt_residential(assessment, strict_ptr=args.strict_ptr)
+        connectivity: Optional[Dict[str, Any]] = None
+        if baseline_ok and not args.skip_connectivity:
+            connectivity = run_connectivity_suite(proxy_url, None, timeout=args.timeout)
+            passed = bool(connectivity["ok"])
+        else:
+            passed = baseline_ok
+
+        attempt_record: Dict[str, Any] = {
+            "attempt": idx,
+            "provider_client_id": prov_id,
+            "provider_tier": prov.get("tier"),
+            "estimated_mbps": est_mbps,
+            "proxy_client_id": temp_client_id,
+            "exit_ip": primary_ip,
+            "country_code": meta.get("countryCode"),
+            "city": meta.get("city"),
+            "isp": meta.get("isp"),
+            "as": meta.get("as"),
+            "reverse_dns": meta.get("reverse"),
+            "hosting": meta.get("hosting"),
+            "proxy": meta.get("proxy"),
+            "mobile": meta.get("mobile"),
+            "verdict": assessment["verdict"],
+            "passed": passed,
+            "connectivity": connectivity,
+            "reasons": assessment["reasons"],
+        }
+
+        if passed:
+            attempt_record["cleaned_up"] = False
+            attempts.append(attempt_record)
+            winner_name = _safe_export_label(
+                meta.get("countryCode") or expected_country or "XX",
+                meta.get("city") or "City",
+                meta.get("isp") or "ISP",
+            )
+            exported_out: Optional[Dict[str, Any]] = None
+            doh_info: Optional[Dict[str, Any]] = None
+            saved_to: Optional[str] = None
+            if args.export_format:
+                resolved_ip = None
+                if args.resolve_ip:
+                    doh_info = resolve_host_doh_dual(str(pcr.get("proxy_host") or ""))
+                    resolved_ip = doh_info["resolved_ip"]
+                exported_raw = format_proxy_export(
+                    pcr,
+                    fmt=args.export_format,
+                    protocol=args.protocol,
+                    name=winner_name,
+                    reveal=bool(args.out),
+                    resolved_ip=resolved_ip,
+                    with_loop_guard=bool(args.with_loop_guard),
+                )
+                if args.out:
+                    private_write(Path(args.out), exported_raw["snippet"] + "\n")
+                    saved_to = args.out
+                    exported_out = {
+                        "format": exported_raw["format"],
+                        "protocol": exported_raw["protocol"],
+                        "name": exported_raw["name"],
+                        "saved_to": saved_to,
+                        "revealed": False,
+                        **({"resolved_ip": resolved_ip} if resolved_ip else {}),
+                        **({"route_exclude_address": exported_raw["route_exclude_address"]} if exported_raw.get("route_exclude_address") else {}),
+                    }
+                else:
+                    exported_out = exported_raw
+
+            result = {
+                "ok": True,
+                "location_id": location_id,
+                "location_name": location_name,
+                "expected_country": expected_country,
+                "tries_used": len(attempts),
+                "max_tries": args.max_tries,
+                "winner": {
+                    "client_id": temp_client_id,
+                    "provider_client_id": prov_id,
+                    "name": winner_name,
+                    "exit_ip": primary_ip,
+                    "country_code": meta.get("countryCode"),
+                    "region": meta.get("regionName"),
+                    "city": meta.get("city"),
+                    "isp": meta.get("isp"),
+                    "org": meta.get("org"),
+                    "as": meta.get("as"),
+                    "reverse_dns": meta.get("reverse"),
+                    "hosting": meta.get("hosting"),
+                    "proxy": meta.get("proxy"),
+                    "mobile": meta.get("mobile"),
+                    "verdict": assessment["verdict"],
+                    "assessment": assessment,
+                    "connectivity": connectivity,
+                    "proxy_config_result": sanitize_proxy_client(pcr, reveal=False),
+                },
+                "export": exported_out,
+                "doh_resolution": doh_info,
+                "attempts": attempts,
+                "notice": "Volunteer residential relay: active only while this provider stays online; do not use for critical accounts or payments.",
+            }
+            lines = [
+                f"URnetwork Hunt Succeeded (attempt {len(attempts)}/{args.max_tries}) — client_id: {temp_client_id}",
+                f"  Exit IP    : {primary_ip} ({meta.get('city') or '?'}, {meta.get('countryCode') or '?'})",
+                f"  ISP / ASN  : {meta.get('isp') or '?'} | {meta.get('as') or '?'}",
+                f"  Reverse DNS: {meta.get('reverse') or '(none)'}",
+                f"  Flags      : hosting={meta.get('hosting')}, proxy={meta.get('proxy')}, mobile={meta.get('mobile')}",
+                f"  Verdict    : {assessment['verdict']}",
+            ]
+            if connectivity:
+                lines.append(
+                    f"  Connect    : 204={connectivity['generate_204']['http_status']}, "
+                    f"x.com={connectivity['x_com']['http_status']}, speed={connectivity['speed_kbps']} KiB/s"
+                )
+            if saved_to:
+                lines.append(f"  Exported   : {saved_to} (chmod 600; format={args.export_format})")
+            elif exported_out:
+                lines.append(f"  Export     : {args.export_format} [MASKED — pass --out FILE for private live config]")
+            lines.append("  Notice     : Ephemeral volunteer node; re-hunt if offline. Avoid sensitive logins/payments.")
+            print_output(result, args.json, lines)
+            return 0
+
+        attempt_record["cleaned_up"] = _cleanup_temp(temp_client_id)
+        attempts.append(attempt_record)
+
+    result = {
+        "ok": False,
+        "location_id": location_id,
+        "location_name": location_name,
+        "expected_country": expected_country,
+        "tries_used": len(attempts),
+        "max_tries": args.max_tries,
+        "winner": None,
+        "attempts": attempts,
+        "error": f"No provider passed residential verification in {len(attempts)} attempt(s). All temporary clients cleaned up.",
+    }
+    lines = [
+        f"URnetwork Hunt Failed — 0/{len(attempts)} candidates passed residential verification.",
+    ]
+    for a in attempts:
+        lines.append(
+            f"  #{a['attempt']} {a['exit_ip'] or 'NO_IP'} | {a['verdict']} | isp={a['isp'] or '?'} "
+            f"| hosting={a['hosting']} proxy={a['proxy']} | cleaned={a['cleaned_up']}"
+        )
+    print_output(result, args.json, lines)
+    return 3
+
+
 def cmd_urnetwork_export(args: argparse.Namespace) -> int:
+    if args.with_loop_guard and (args.format != "sing-box" or not args.resolve_ip):
+        raise InputError("--with-loop-guard requires --format sing-box and --resolve-ip.")
     match = hosted_client(args.client_id, args.token_env)
+    pc = match["proxy_client"]
+    resolved_ip = None
+    doh_info = None
+    if args.resolve_ip:
+        doh_info = resolve_host_doh_dual(str(pc.get("proxy_host") or ""))
+        resolved_ip = doh_info["resolved_ip"]
     exported = format_proxy_export(
-        match["proxy_client"],
+        pc,
         fmt=args.format,
         protocol=args.protocol,
         name=args.name or match.get("description") or "URnetwork-Residential",
         reveal=args.reveal or bool(args.out),
+        resolved_ip=resolved_ip,
+        with_loop_guard=bool(args.with_loop_guard),
     )
 
     if args.out:
         private_write(Path(args.out), exported["snippet"] + "\n")
+        out_payload: Dict[str, Any] = {
+            "ok": True,
+            "saved_to": args.out,
+            "revealed": False,
+            "format": args.format,
+        }
+        if doh_info:
+            out_payload["doh_resolution"] = doh_info
+        if exported.get("route_exclude_address"):
+            out_payload["route_exclude_address"] = exported["route_exclude_address"]
         print_output(
-            {"ok": True, "saved_to": args.out, "revealed": False, "format": args.format},
+            out_payload,
             args.json,
             [f"Private export written to {args.out}"],
         )
         return 0
-    result = {"ok": True, "client_id": args.client_id, **exported}
+    result: Dict[str, Any] = {"ok": True, "client_id": args.client_id, **exported}
+    if doh_info:
+        result["doh_resolution"] = doh_info
     lines = [
         f"# Export ({exported['format']} / {exported['protocol']}){'' if args.reveal else ' [MASKED — add --reveal for live credentials]'}",
         exported["snippet"],
@@ -2021,6 +2677,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ip.add_argument("--expect-country", help="Compare the reported country with a two-letter code.")
     p_ip.add_argument("--expect-ip", help="Compare with a previously observed IP.")
     p_ip.add_argument("--no-metadata", action="store_true", help="Disable IPQuery and reverse DNS.")
+    p_ip.add_argument(
+        "--verify-connectivity",
+        action="store_true",
+        help="Also verify google generate_204, x.com reachability, and small-file throughput.",
+    )
     p_ip.add_argument("--strict", action="store_true", help="Exit 3 unless every evidence check passes.")
     p_ip.add_argument(
         "--repeat", type=int, default=3, help="Number of exit probes to detect rotation (default: 3)."
@@ -2170,15 +2831,72 @@ def build_parser() -> argparse.ArgumentParser:
     p_ur_rot.add_argument("--json", action="store_true", help="Output structured JSON.")
     p_ur_rot.set_defaults(func=cmd_urnetwork_rotate)
 
+    p_ur_hunt = ur_sub.add_parser(
+        "hunt",
+        help="Automatically pin, verify, and screen up to 5 speed-ranked providers for a clean residential exit.",
+    )
+    hunt_target = p_ur_hunt.add_mutually_exclusive_group(required=True)
+    hunt_target.add_argument("--country", help="Two-letter ISO country code (e.g. US, JP, GB).")
+    hunt_target.add_argument("--location-id", help="Explicit location_id from `urnetwork locations`.")
+    p_ur_hunt.add_argument("--max-tries", type=int, default=5, help="Max providers to test (1-5, default: 5).")
+    p_ur_hunt.add_argument("--rank", choices=["speed", "quality"], default="speed", help="Provider ranking mode.")
+    p_ur_hunt.add_argument("--protocol", choices=["https", "http", "socks5"], default="https")
+    p_ur_hunt.add_argument("--settle-seconds", type=float, default=3.0, help="Seconds to wait after provisioning (default: 3).")
+    p_ur_hunt.add_argument("--repeat", type=int, default=3, help="Exit IP stability probes per candidate (default: 3).")
+    p_ur_hunt.add_argument("--interval", type=float, default=1.5, help="Seconds between exit probes (default: 1.5).")
+    p_ur_hunt.add_argument("--timeout", type=int, default=15, help="Per-probe timeout in seconds (default: 15).")
+    p_ur_hunt.add_argument(
+        "--probe-url",
+        default="https://api.ipify.org?format=json",
+        help="IP echo URL used for exit probes.",
+    )
+    p_ur_hunt.add_argument("--strict-ptr", action="store_true", help="Also require reverse DNS PTR broadband match.")
+    p_ur_hunt.add_argument(
+        "--skip-connectivity",
+        action="store_true",
+        help="Skip generate_204 / x.com / throughput checks.",
+    )
+    p_ur_hunt.add_argument("--description", default="home-egress-hunt", help="Device label prefix.")
+    p_ur_hunt.add_argument(
+        "--export-format",
+        choices=["curl", "clash", "sing-box", "shadowrocket", "uri", "v2rayn"],
+        help="Optional client export format for the winning proxy.",
+    )
+    p_ur_hunt.add_argument(
+        "--resolve-ip",
+        action="store_true",
+        help="Resolve proxy host via dual public DoH (rejecting 198.18.0.0/15 Fake-IP) in export.",
+    )
+    p_ur_hunt.add_argument(
+        "--with-loop-guard",
+        action="store_true",
+        help="With --export-format sing-box --resolve-ip, emit TUN route_exclude_address & direct rule.",
+    )
+    p_ur_hunt.add_argument("--out", help="Write live winner export to a new private 0600 file.")
+    p_ur_hunt.add_argument("--dry-run", action="store_true", help="Preview hunt plan offline without mutations.")
+    p_ur_hunt.add_argument("--token-env", help="Optional custom env var name holding URnetwork token.")
+    p_ur_hunt.add_argument("--json", action="store_true", help="Output structured JSON.")
+    p_ur_hunt.set_defaults(func=cmd_urnetwork_hunt)
+
     p_ur_exp = ur_sub.add_parser(
-        "export", help="Export proxy snippet for curl, Clash/Mihomo, sing-box, Shadowrocket, or URI."
+        "export", help="Export proxy snippet for curl, Clash/Mihomo, sing-box, Shadowrocket, V2rayN, or URI."
     )
     p_ur_exp.add_argument("--client-id", required=True, help="Proxy client ID to export.")
     p_ur_exp.add_argument(
-        "--format", choices=["curl", "clash", "sing-box", "shadowrocket", "uri"], required=True
+        "--format", choices=["curl", "clash", "sing-box", "shadowrocket", "uri", "v2rayn"], required=True
     )
     p_ur_exp.add_argument("--protocol", choices=["https", "http", "socks5"], default="https")
     p_ur_exp.add_argument("--name", help="Display name in exported client config.")
+    p_ur_exp.add_argument(
+        "--resolve-ip",
+        action="store_true",
+        help="Resolve proxy host via dual public DoH (avoiding 198.18.0.0/15 Fake-IP).",
+    )
+    p_ur_exp.add_argument(
+        "--with-loop-guard",
+        action="store_true",
+        help="With --format sing-box --resolve-ip, include route_exclude_address and direct route rule.",
+    )
     p_ur_exp.add_argument("--token-env", help="Optional custom env var name holding URnetwork token.")
     output = p_ur_exp.add_mutually_exclusive_group()
     output.add_argument("--out", help="Save live credentials to a new private file without printing them.")

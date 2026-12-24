@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "home-egress-skill"
-version = "2.1.0"
+version = "2.2.0"
 description = "Agent skill and zero-dependency CLI for verifying residential exit IPs, auditing OpenVPN profiles, analyzing exit drift ledgers, and managing URnetwork / VPN Gate egress."
 readme = "README.md"
 license = {text = "MIT"}

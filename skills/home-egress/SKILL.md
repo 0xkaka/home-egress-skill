@@ -8,7 +8,7 @@ description: >-
   or URnetwork exports to Mihomo, Clash, sing-box, Shadowrocket, and URI.
 license: MIT
 metadata:
-  version: "2.1.0"
+  version: "2.2.0"
   homepage: https://github.com/0xkaka/home-egress-skill
 ---
 
@@ -47,18 +47,25 @@ or offline preview does not require login, curl, or a VPN.
    enter a code privately from [account settings](https://ur.io/app/account/settings)
    using `urnetwork login --code-stdin --save`. Saving replaces the previous account
    credentials. Mint a persistent key only on request.
-3. For pinning, `urnetwork providers --location-id LOCATION_ID` returns **provider IDs**.
-   Use one with `urnetwork create --client-id PROVIDER_ID` when authorized. The result
-   identifies the **hosted proxy** for export, removal, and rotation. Never remove an
-   existing proxy merely to free a slot. Stop on quota, payment, or ambiguous responses.
-   Check current state before repeating a mutation, even after a timeout.
-4. Check the existing hosted route in memory with
-   `check-ip --urnetwork-client-id PROXY_ID --expect-country JP --strict`.
+3. For pinning, either run single-step `urnetwork providers --location-id LOCATION_ID`
+   plus `urnetwork create --client-id PROVIDER_ID`, OR use the automated screener
+   `urnetwork hunt --country US --max-tries 5 --export-format sing-box --resolve-ip --with-loop-guard --out NEW_PATH`
+   (preview offline first with `--dry-run`). `hunt` ranks providers by speed, pins one
+   provider at a time, waits `--settle-seconds` (default 3s), verifies 3-probe stability +
+   HTTPS IPQuery clean flags + `generate_204`/`x.com`/throughput connectivity, and
+   **removes ONLY the temporary proxy created in that attempt** when checks fail. Never
+   remove a pre-existing user proxy merely to free a slot. Stop on quota, payment, or
+   ambiguous responses. Check current state before repeating a mutation, even after a timeout.
+4. Check an existing hosted route in memory with
+   `check-ip --urnetwork-client-id PROXY_ID --expect-country JP --verify-connectivity --strict`.
    This fetches the HTTPS URL without displaying credentials. Use the requested country.
 5. For an authorized private export, use `urnetwork export --client-id PROXY_ID
    --format clash --protocol https --out NEW_PATH` outside the repo. Supported formats:
-   `clash`, `sing-box`, `shadowrocket`, `curl`, and `uri`. Without `--out` the preview
-   is masked. Avoid `--reveal` in chat and logs. See the
+   `clash`, `sing-box`, `shadowrocket`, `v2rayn` (plaintext URI, never Base64), `curl`,
+   and `uri`. For TUN clients like `sing-box`, pass `--resolve-ip --with-loop-guard` to
+   resolve the real gateway IPv4 via dual public DoH (rejecting local `198.18.0.0/15`
+   Fake-IPs) and emit `route_exclude_address` + direct routing rules while preserving TLS
+   SNI. Without `--out` the preview is masked. Avoid `--reveal` in chat and logs. See the
    [API and protocol reference](references/urnetwork-api.md).
 
 ## Report evidence

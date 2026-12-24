@@ -159,10 +159,15 @@ check server state before attempting any further change.
 Use `urnetwork export --client-id ID --format clash --out NEW_PATH` to write a
 live credential file (0600). Omit `--out` for a masked preview. Supported formats:
 - `clash` — Clash / Mihomo YAML proxy entry (`tls: true` for HTTPS, `tls: false` for HTTP)
-- `sing-box` — sing-box JSON outbound object (`http` with TLS block for HTTPS, or `socks` v5)
+- `sing-box` — sing-box JSON outbound object (`http` with TLS block for HTTPS, or `socks` v5). Add `--resolve-ip` to resolve the real gateway IPv4 via dual public DoH (`dns.google` + `cloudflare-dns.com`, rejecting `198.18.0.0/15` Fake-IPs) while preserving `tls.server_name`, and add `--with-loop-guard` to emit `tun_route_exclude_address` and a direct route rule preventing TUN traffic loops.
 - `shadowrocket` — Shadowrocket single-line config entry
+- `v2rayn` — plaintext V2rayN import URI (`https://` / `http://` / `socks://...#tag`, never Base64-encoded so V2rayN imports cleanly without garbled remarks)
 - `curl` — config fragment for `curl -q -K FILE` (not a shell command)
 - `uri` — percent-encoded standard proxy URI (`https://`, `http://`, or `socks5h://`) for `ALL_PROXY` / SDKs
+
+### Automated residential screening (`urnetwork hunt`)
+
+Use `urnetwork hunt --country US --max-tries 5 [--export-format sing-box --resolve-ip --with-loop-guard --out FILE]` to automate the speed-ranked pin -> settle (3s) -> 3-probe stability + HTTPS IPQuery + PTR + `generate_204`/`x.com`/throughput connectivity verification loop. Failed candidates have **only their newly created temporary `client_id`** cleaned up via `POST /network/remove-client`; pre-existing user proxies are never modified, and quota/plan errors stop the hunt immediately.
 
 Plain HTTP and SOCKS5 do not add transport encryption to the proxy link.
 

@@ -1,6 +1,6 @@
 {
   "skill": "home-egress",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "test_cases": [
     {
       "input": "I need a clean home broadband IP for account registration",
